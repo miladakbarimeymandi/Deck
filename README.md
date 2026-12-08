@@ -6,6 +6,14 @@ A free, software-only macro pad for your Mac. Press a key on screen, on your key
 
 I always wanted a hardware macro deck and never bought one, so I built the software version instead.
 
+![Deck showing a page of system keys](screenshots/01-system-keys.jpg)
+
+| Your favourite sites, one press away | Every key is yours to design |
+| --- | --- |
+| ![A page of website keys](screenshots/02-web-keys.jpg) | ![Editing a key: title, icon and light colour](screenshots/03-edit-key.jpg) |
+
+<p align="center"><img src="screenshots/04-iphone.jpg" width="520" alt="Deck running on an iPhone"></p>
+
 ## What it does
 
 - **A grid of keys** you fully control: title, icon and colour for every key
@@ -56,6 +64,7 @@ src/                           (becomes Deck.app/Contents in the release)
   Resources/app/server.js       Local server and key actions, plain Node.js with zero dependencies
   Resources/app/public/         The deck UI, one HTML file that also works as a phone web app
   Resources/native/Deck.swift   Menu-bar helper: global hotkey, panel window, Dock and notch triggers
+screenshots/                    Images used in this README
 ```
 
 There is no build system and there are no npm packages. The Swift helper is compiled on your Mac on first launch.
