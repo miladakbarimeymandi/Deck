@@ -1,0 +1,134 @@
+#!/bin/bash
+# Deck launcher: sets everything up on first run, then starts the menu-bar helper.
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+SUP="$HOME/Library/Application Support/Deck"
+HELPER="$SUP/Helper/Deck.app"
+PORT=7777
+LABEL="local.deck.agent"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+mkdir -p "$SUP/data" "$HOME/Library/LaunchAgents"
+# Fast path (Dock click while Deck is already running): just show the panel above the Dock.
+VER="$(cat "$RES/version.txt" 2>/dev/null)"
+if [ -n "$VER" ] && [ "$(cat "$SUP/version" 2>/dev/null)" = "$VER" ] && /usr/bin/pgrep -f "$HELPER/Contents/MacOS/Deck" >/dev/null; then
+  printf dock > "$SUP/show_at"
+  /usr/bin/open "$HELPER"
+  exit 0
+fi
+LOG="$SUP/launcher.log"
+exec >>"$LOG" 2>&1
+echo "---- $(date) launch from $RES"
+
+note() { /usr/bin/osascript -e "display notification \"$1\" with title \"Deck\"" >/dev/null 2>&1; }
+ask() { /usr/bin/osascript -e "button returned of (display dialog \"$1\" with title \"Deck\" buttons {\"$3\", \"$2\"} default button \"$2\")" 2>/dev/null; }
+
+# ---- find Node.js ----
+NODE=""
+for c in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" "$HOME/.local/share/fnm/aliases/default/bin/node" "$HOME/.asdf/shims/node"; do
+  [ -z "$NODE" ] && [ -x "$c" ] && NODE="$c"
+done
+if [ -z "$NODE" ] && [ -d "$HOME/.nvm/versions/node" ]; then
+  NODE="$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)"
+fi
+[ -z "$NODE" ] && NODE="$(/bin/zsh -lic 'command -v node' 2>/dev/null | tail -1)"
+if [ -z "$NODE" ] || [ ! -x "$NODE" ]; then
+  R="$(ask "Deck needs Node.js, which was not found on this Mac. Install the LTS version from nodejs.org, then open Deck again." "Open nodejs.org" "Cancel")"
+  [ "$R" = "Open nodejs.org" ] && /usr/bin/open "https://nodejs.org"
+  exit 1
+fi
+echo "node: $NODE"
+
+# ---- copy the app payload to a stable place ----
+rm -rf "$SUP/app.new"; cp -R "$RES/app" "$SUP/app.new" && rm -rf "$SUP/app" && mv "$SUP/app.new" "$SUP/app"
+
+# ---- build the menu-bar helper once (needs Apple Command Line Tools) ----
+SRC="$RES/native/Deck.swift"
+SUM="$(/usr/bin/cksum < "$SRC" | tr -d ' \n')"
+HAVE_SWIFT=0
+if /usr/bin/xcode-select -p >/dev/null 2>&1 && command -v swiftc >/dev/null 2>&1; then HAVE_SWIFT=1; fi
+if [ "$HAVE_SWIFT" = 1 ] && { [ ! -x "$HELPER/Contents/MacOS/Deck" ] || [ "$(cat "$SUP/helper.sum" 2>/dev/null)" != "$SUM" ]; }; then
+  note "Setting up Deck for the first time… this takes about half a minute."
+  T="$SUP/Helper.new/Deck.app"; rm -rf "$SUP/Helper.new"; mkdir -p "$T/Contents/MacOS" "$T/Contents/Resources"
+  cat > "$T/Contents/Info.plist" <<'PL'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Deck</string>
+  <key>CFBundleDisplayName</key><string>Deck</string>
+  <key>CFBundleIdentifier</key><string>local.deck.helper</string>
+  <key>CFBundleExecutable</key><string>Deck</string>
+  <key>CFBundleIconFile</key><string>Deck</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.1</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Deck uses this to run your keys: keyboard shortcuts, media controls and app actions.</string>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict></plist>
+PL
+  if swiftc -O "$SRC" -o "$T/Contents/MacOS/Deck" > "$SUP/build.log" 2>&1; then
+    cp "$RES/Deck.icns" "$T/Contents/Resources/" 2>/dev/null
+    /usr/bin/codesign --force --sign - "$T" >/dev/null 2>&1
+    /usr/bin/pkill -f "$HELPER/Contents/MacOS/Deck" 2>/dev/null
+    rm -rf "$SUP/Helper"; mv "$SUP/Helper.new" "$SUP/Helper"
+    printf "%s" "$SUM" > "$SUP/helper.sum"
+    echo "helper built"
+  else
+    rm -rf "$SUP/Helper.new"; echo "helper build FAILED (see build.log)"
+  fi
+fi
+
+write_agent() { # $1 = ProgramArguments xml, $2 = extra keys
+  cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array>$1</array>
+  <key>RunAtLoad</key><true/>
+  $2
+</dict></plist>
+PL
+}
+up() { /usr/bin/curl -s -o /dev/null "http://127.0.0.1:$PORT/api/me"; }
+
+if [ -x "$HELPER/Contents/MacOS/Deck" ]; then
+  # ---- full mode: menu bar + Option-D ----
+  printf "%s" "$NODE" > "$HELPER/Contents/Resources/node_path.txt"
+  printf "%s" "$SUP/app" > "$HELPER/Contents/Resources/deck_home.txt"
+  /bin/launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null
+  write_agent "<string>/usr/bin/open</string><string>-g</string><string>$HELPER</string>" ""
+  if /usr/bin/pgrep -f "$HELPER/Contents/MacOS/Deck" >/dev/null; then
+    /usr/bin/open "$HELPER"            # already running → just show the panel
+    [ -n "$VER" ] && printf "%s" "$VER" > "$SUP/version"
+  else
+    OLD="$(/usr/sbin/lsof -ti "tcp:$PORT" 2>/dev/null)"; [ -n "$OLD" ] && kill $OLD 2>/dev/null
+    /usr/bin/open "$HELPER"
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do up && break; sleep 0.5; done
+    sleep 0.6; /usr/bin/open "$HELPER"  # show the panel
+    up && [ -n "$VER" ] && printf "%s" "$VER" > "$SUP/version"
+    if [ ! -f "$SUP/welcomed" ]; then
+      touch "$SUP/welcomed"
+      note "Deck is ready. Press Option + D any time, or use the grid icon in the menu bar."
+    fi
+  fi
+else
+  # ---- window mode: no compiler available ----
+  if ! up; then
+    write_agent "<string>$NODE</string><string>$SUP/app/server.js</string>" "<key>KeepAlive</key><true/>"
+    /bin/launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null
+    /bin/launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || /bin/launchctl load "$PLIST" 2>/dev/null
+    for i in 1 2 3 4 5 6 7 8 9 10; do up && break; sleep 0.5; done
+  fi
+  if [ -d "/Applications/Google Chrome.app" ]; then
+    /usr/bin/open -na "Google Chrome" --args "--app=http://localhost:$PORT" "--window-size=760,560"
+  else
+    /usr/bin/open "http://localhost:$PORT"
+  fi
+  if [ ! -f "$SUP/asked_clt" ]; then
+    touch "$SUP/asked_clt"
+    R="$(ask "Deck is running in window mode. For the menu-bar icon and the Option + D hotkey, install Apple's free Command Line Tools, then open Deck again." "Install" "Later")"
+    [ "$R" = "Install" ] && /usr/bin/xcode-select --install
+  fi
+fi
